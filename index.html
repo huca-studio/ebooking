@@ -136,7 +136,7 @@
 <body>
 
 <script>
-  const API_URL = "https://script.google.com/macros/s/AKfycbxtehT6HvgXsjo7vXReUvAvWgipFI9UkPFqSZqUgxzIHqmrmNhbmdEitNoswGwiADam/exec"; 
+  const API_URL = "https://script.google.com/macros/s/AKfycbyJ6klwbjfK0mLUa9c2fw_dbt5p3aI6i2eY-w6UkeCAm02N9ntRvd9-hfZzOUSefmxE/exec"; 
 </script>
 
 <div id="custom-alert-overlay" class="hidden">
@@ -172,8 +172,9 @@
   <div class="dashboard-content">
     <button type="button" class="close-modal-btn" onclick="closeDashboard()">✕</button>
     <h2>📊 แดชบอร์ดสรุปสถิติ (เรียลไทม์)</h2>
-    <p style="text-align: center; color: #666; margin-bottom: 20px;">สรุปข้อมูลการยืม-คืนอุปกรณ์ และการใช้ห้องสตูดิโอ แยกตามเทอม, รายเดือน และย้อนหลัง 5 ปีการศึกษา</p>
+    <p style="text-align: center; color: #666; margin-bottom: 20px;">สรุปข้อมูลการยืม-คืนอุปกรณ์ และการใช้ห้องสตูดิโอ แยกตามเทอม, ประเภทห้อง, รายเดือน และย้อนหลัง 5 ปีการศึกษา</p>
     <div class="chart-container"><h3 style="color: #4a235a; font-size: 16px;">สัดส่วนการใช้งานแยกตามเทอม (ร้อยละ)</h3><div style="max-width: 350px; margin: 0 auto;"><canvas id="termChart"></canvas></div></div>
+    <div class="chart-container"><h3 style="color: #4a235a; font-size: 16px;">สถิติการใช้บริการห้องสตูดิโอแยกตามชนิดห้อง</h3><canvas id="studioRoomChart"></canvas></div>
     <div class="chart-container"><h3 style="color: #4a235a; font-size: 16px;">สถิติการใช้งานแยกตามรายเดือน</h3><canvas id="monthChart"></canvas></div>
     <div class="chart-container"><h3 style="color: #4a235a; font-size: 16px;">สถิติเปรียบเทียบย้อนหลัง 5 ปีการศึกษา</h3><canvas id="yearChart"></canvas></div>
   </div>
@@ -270,13 +271,11 @@
       </div>
     </div>
 
-    <!-- ปุ่มคลิกลิงก์เพื่อดูรูปภาพและข้อมูลจากภายนอก -->
     <button type="button" class="link-btn-block" onclick="openPhotoPopup()">📸 คลิกเพื่อดูรูปภาพของอุปกรณ์ทั้งหมด</button>
     <button type="button" class="btn-search" onclick="checkAvailableInventory()">🔍 ค้นหาอุปกรณ์ที่ว่างในช่วงเวลานี้</button>
 
     <div class="form-group" style="margin-top:20px;"><label style="border-bottom: 2px solid rgba(200, 182, 226, 0.8); padding-bottom: 8px;">รายการอุปกรณ์</label><div id="equip-items-container"><p id="equip-placeholder" style="text-align:center; color:#6c757d; margin:15px 0;">กรุณาระบุวัน-เวลา และกดค้นหาอุปกรณ์</p></div></div>
     
-    <!-- อุปกรณ์อื่นๆ (ซ่อนไว้เป็นค่าเริ่มต้น จนกว่าจะกดค้นหาและเลือกอุปกรณ์จากระบบ) -->
     <div class="form-group">
       <label>อุปกรณ์อื่นๆ (นอกเหนือจากรายการ)</label>
       <div id="equip-other-container"></div>
@@ -367,10 +366,115 @@
   let currentStudioRoom = "";
   let otherItemCount = 0;
   let currentScheduleSunday = null;
-  
+  let currentPageId = "login-page";
+
+  const SESSION_STORAGE_KEY = "ca_studio_user_session_v1";
+  const SESSION_TIMEOUT_MS = 10 * 60 * 1000; // 10 นาที
+  let sessionTimerId = null;
+
   let termChartInstance = null;
+  let studioRoomChartInstance = null;
   let monthChartInstance = null;
   let yearChartInstance = null;
+
+  function saveUserSession(pageOverride = null) {
+    if (!currentUser || !currentUser.name) return;
+    const targetPage = pageOverride || currentPageId || "main-menu-page";
+    const sessionData = {
+      user: currentUser,
+      pageId: targetPage,
+      borrowType: currentBorrowType,
+      studioRoom: currentStudioRoom,
+      expiresAt: Date.now() + SESSION_TIMEOUT_MS
+    };
+    try {
+      localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(sessionData));
+    } catch (e) {}
+    scheduleSessionTimeout();
+  }
+
+  function clearUserSession() {
+    try {
+      localStorage.removeItem(SESSION_STORAGE_KEY);
+    } catch (e) {}
+    if (sessionTimerId) {
+      clearTimeout(sessionTimerId);
+      sessionTimerId = null;
+    }
+  }
+
+  function scheduleSessionTimeout() {
+    if (sessionTimerId) clearTimeout(sessionTimerId);
+    let remaining = SESSION_TIMEOUT_MS;
+    try {
+      const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.expiresAt) {
+          remaining = Math.max(0, parsed.expiresAt - Date.now());
+        }
+      }
+    } catch (e) {}
+
+    sessionTimerId = setTimeout(() => {
+      if (currentUser && currentUser.name) {
+        currentUser = { name: "", position: "", id: "", phone: "", email: "" };
+        currentBorrowType = "";
+        currentStudioRoom = "";
+        clearUserSession();
+        showCustomAlert("⏰ หมดเวลาการใช้งาน (ครบ 10 นาที) กรุณาเข้าสู่ระบบใหม่อีกครั้ง", () => {
+          showPage("login-page", false);
+        });
+      }
+    }, remaining);
+  }
+
+  function restoreUserSession() {
+    try {
+      const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+      if (!raw) return false;
+      const parsed = JSON.parse(raw);
+      if (!parsed || !parsed.user || !parsed.user.name || !parsed.expiresAt) {
+        clearUserSession();
+        return false;
+      }
+      if (Date.now() > parsed.expiresAt) {
+        clearUserSession();
+        return false;
+      }
+
+      currentUser = parsed.user;
+      currentBorrowType = parsed.borrowType || "";
+      currentStudioRoom = parsed.studioRoom || "";
+
+      const savedPage = parsed.pageId || "main-menu-page";
+      const publicPages = ["login-page", "register-page", "forgot-password-page"];
+      const targetPage = publicPages.includes(savedPage) ? "main-menu-page" : savedPage;
+
+      if (targetPage === "equipment-form-page") {
+        const typeKey = currentBorrowType.includes("3 วัน 2 คืน") ? "3day" : "1day";
+        checkEquipmentTime(typeKey);
+      } else if (targetPage === "studio-form-page" && currentStudioRoom) {
+        openStudioForm(currentStudioRoom);
+      } else {
+        showPage(targetPage, true);
+      }
+
+      saveUserSession(targetPage);
+      return true;
+    } catch (e) {
+      clearUserSession();
+      return false;
+    }
+  }
+
+  ["click", "keydown", "touchstart"].forEach(evtName => {
+    document.addEventListener(evtName, () => {
+      if (currentUser && currentUser.name) {
+        saveUserSession();
+      }
+    }, { passive: true });
+  });
 
   // ฐานข้อมูลวันหยุดนักขัตฤกษ์ (ปี พ.ศ. 2568 - 2570 / ค.ศ. 2025 - 2027)
   const THAI_HOLIDAYS = {
@@ -483,14 +587,12 @@
     const currentHour = now.getHours();
     const currentMin = now.getMinutes();
 
-    // 1. สำหรับอุปกรณ์ เลือกเวลาได้ 08:30 น. - 16:30 น.
     let equipOptions = '<option value="" disabled selected hidden>-- เลือกเวลา --</option>';
     for (let hour = 8; hour <= 16; hour++) {
       for (let min = 0; min < 60; min += 15) {
         if (hour === 8 && min < 30) continue; 
         if (hour === 16 && min > 30) continue; 
 
-        // ป้องกันไม่ให้เลือกเวลาในอดีตหากเป็นวันปัจจุบัน
         if (isToday) {
           if (hour < currentHour || (hour === currentHour && min <= currentMin)) continue;
         }
@@ -504,7 +606,6 @@
     document.getElementById('equip-borrow-time').innerHTML = equipOptions;
     document.getElementById('equip-return-time').innerHTML = equipOptions;
 
-    // 2. สำหรับห้องสตูดิโอ แยกตามประเภทห้อง
     let maxHour = 21; 
     let timeRangeText = "08:30 - 21:00 น.";
     if (roomType === "ห้องสตูดิโอถ่ายภาพ" || roomType === "ห้องสตูดิโออัดเสียง") {
@@ -521,7 +622,6 @@
         if (hour === 8 && min < 30) continue; 
         if (hour === maxHour && min > (maxHour === 16 ? 30 : 0)) continue; 
 
-        // ป้องกันไม่ให้เลือกเวลาในอดีตหากเป็นวันปัจจุบัน
         if (isToday) {
           if (hour < currentHour || (hour === currentHour && min <= currentMin)) continue;
         }
@@ -640,7 +740,6 @@
         return showCustomAlert(`⚠️ ไม่สามารถเลือกใช้งานใน${reason}ได้\n(ไม่สามารถยืมวันเสาร์-อาทิตย์ และวันนักขัตฤกษ์ได้)`);
       }
 
-      // อัปเดต Dropdown เวลาตามวันที่เลือก (ปองกันเวลาในอดีต)
       populateTimeDropdownsFixed(currentStudioRoom, dateInput);
 
       let first = selectedDate.getDate() - selectedDate.getDay();
@@ -772,23 +871,53 @@
       options: { responsive: true, plugins: { legend: { position: 'bottom' } } }
     });
 
+    const studioRoomCtx = document.getElementById('studioRoomChart').getContext('2d');
+    if(studioRoomChartInstance) studioRoomChartInstance.destroy();
+    const roomStatsObj = stats.roomStats || { "ห้องสตูดิโอใหญ่": 0, "ห้องสตูดิโอถ่ายภาพ": 0, "ห้องสตูดิโออัดเสียง": 0 };
+    studioRoomChartInstance = new Chart(studioRoomCtx, {
+      type: 'bar',
+      data: {
+        labels: Object.keys(roomStatsObj),
+        datasets: [{
+          label: 'จำนวนครั้งที่เข้าใช้บริการ',
+          data: Object.values(roomStatsObj),
+          backgroundColor: ['#cdb4db', '#a2d2ff', '#ffafcc']
+        }]
+      },
+      options: {
+        responsive: true,
+        scales: {
+          y: {
+            beginAtZero: true,
+            ticks: { precision: 0 }
+          }
+        }
+      }
+    });
+
     const monthCtx = document.getElementById('monthChart').getContext('2d');
     if(monthChartInstance) monthChartInstance.destroy();
     let monthKeys = Object.keys(stats.months).sort((a,b) => { let [mA, yA] = a.split('/'); let [mB, yB] = b.split('/'); return new Date(yA, mA-1) - new Date(yB, mB-1); });
     monthChartInstance = new Chart(monthCtx, {
       type: 'bar', data: { labels: monthKeys, datasets: [{ label: 'ยืมอุปกรณ์', data: monthKeys.map(k => stats.months[k].equip), backgroundColor: '#cdb4db' }, { label: 'จองสตูดิโอ', data: monthKeys.map(k => stats.months[k].studio), backgroundColor: '#a2d2ff' }] },
-      options: { responsive: true }
+      options: { responsive: true, scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } }
     });
 
     const yearCtx = document.getElementById('yearChart').getContext('2d');
     if(yearChartInstance) yearChartInstance.destroy();
     yearChartInstance = new Chart(yearCtx, {
       type: 'line', data: { labels: academicYears, datasets: [{ label: 'ยืมอุปกรณ์', data: academicYears.map(ay => stats.academicYearStats[ay].equip), borderColor: '#cdb4db', backgroundColor: '#cdb4db', tension: 0.1 }, { label: 'จองสตูดิโอ', data: academicYears.map(ay => stats.academicYearStats[ay].studio), borderColor: '#a2d2ff', backgroundColor: '#a2d2ff', tension: 0.1 }] },
-      options: { responsive: true }
+      options: { responsive: true, scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } }
     });
   }
 
-  window.onload = function() { populateTimeDropdownsFixed(); toggleIdFields(); };
+  window.onload = function() {
+    populateTimeDropdownsFixed();
+    toggleIdFields();
+    if (!restoreUserSession()) {
+      showPage('login-page', false);
+    }
+  };
 
   let alertCb = null;
   function showCustomAlert(msg, cb = null, hideBtn = false) {
@@ -801,12 +930,16 @@
     document.getElementById('custom-alert-overlay').classList.add('hidden');
     if(alertCb) { alertCb(); alertCb = null; }
   }
-  function showPage(id) { 
+  function showPage(id, persist = true) { 
+    currentPageId = id;
     document.querySelectorAll('.container > div').forEach(d => d.classList.add('hidden')); 
     document.getElementById(id).classList.remove('hidden'); 
     if (id === 'equipment-form-page' || id === 'studio-form-page') {
       const inputs = document.querySelectorAll(`#${id} input[type="text"], #${id} input[type="date"], #${id} select`);
       inputs.forEach(el => { if(!el.readOnly && el.id !== 'equip-instructor-email') el.value = ""; });
+    }
+    if (persist && currentUser && currentUser.name) {
+      saveUserSession(id);
     }
   }
   
@@ -839,11 +972,18 @@
     let res = await callBackendAPI("login", { loginStr: u, password: p });
     if(res.success) { 
       currentUser = {name:res.user, position:res.position, id:res.userId, phone:res.phone, email:res.email}; 
+      saveUserSession('main-menu-page');
       showCustomAlert("ยินดีต้อนรับ " + res.user, ()=>showPage('main-menu-page')); 
     } else showCustomAlert(res.message); 
   }
   
-  function logout() { currentUser = { name: "", position: "", id: "", phone: "", email: "" }; showPage('login-page'); }
+  function logout() {
+    currentUser = { name: "", position: "", id: "", phone: "", email: "" };
+    currentBorrowType = "";
+    currentStudioRoom = "";
+    clearUserSession();
+    showPage('login-page', false);
+  }
 
   async function recoverPassword() {
     const inputVal = document.getElementById('forgot-input').value.trim();
@@ -953,7 +1093,6 @@
       }
       rDate.min = bDate.value; 
 
-      // อัปเดตเวลาตามวันที่รับอุปกรณ์ที่เลือก (ป้องกันเวลาในอดีต)
       populateTimeDropdownsFixed("", bDate.value);
 
       if (currentBorrowType.includes("3 วัน 2 คืน")) {
@@ -1033,7 +1172,6 @@
 
     if(!bDate || !bTime || !rDate || !rTime) return showCustomAlert("⚠️ กรุณาระบุวันและเวลา รับ-คืน ให้ครบถ้วนก่อนค้นหา");
 
-    // ตรวจสอบห้ามเลือกเวลาในอดีต (Real-time Validation)
     const now = new Date();
     const tzOffset = now.getTimezoneOffset() * 60000;
     const localTodayStr = new Date(Date.now() - tzOffset).toISOString().split('T')[0];
@@ -1163,7 +1301,6 @@
     document.getElementById('studio-date').min = tomorrow.toISOString().split('T')[0]; 
     document.getElementById('studio-date').value = ""; 
 
-    // เรียกอัปเดตเวลาเริ่มต้น
     populateTimeDropdownsFixed(roomName, "");
 
     document.getElementById('studio-start-time').value = "";
